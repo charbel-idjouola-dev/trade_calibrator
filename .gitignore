@@ -1,0 +1,21 @@
+# Environnement virtuel
+TC_venv/
+venv/
+.venv/
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+
+# Logs (générés à l'exécution)
+logs/*.log
+logs/*.log.*
+
+# QSettings locales (Windows) — pas de .ini créé par l'app ici,
+# mais au cas où un futur mode "fichier" serait utilisé
+*.ini
+
+# IDE
+.vscode/
+.idea/
