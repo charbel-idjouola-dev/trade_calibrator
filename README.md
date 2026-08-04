@@ -69,12 +69,17 @@ gauche — vérifie-le avant tout clic BUY/SELL.
 - **Fermeture automatique par seuils** : ferme chaque position dont le
   profit atteint un seuil de gain et/ou une perte maximale, en tâche
   de fond indépendante du rafraîchissement de l'UI.
-- **Détecteur de figures chartistes W/M** : détection de doubles
-  creux/sommets avec confirmation par retest (breakout + retest sur
-  bougies closes uniquement, anti-repaint), alertes (son, notification
-  Windows, popup), journal des signaux, et pont fichier vers l'EA
-  `TradeCalibrator_Drawer.mq5` qui dessine la neckline sur le
-  graphique MT5.
+- **Détecteur de setups (tendance + figures conditionnées)** : scan
+  périodique qui identifie la tendance (structure de swings), les
+  zones de support/résistance, puis ne remonte que les figures
+  pertinentes vu ce contexte — retournement (M/ETE en tendance
+  haussière, W/ETEi en baissière) ou continuation (drapeau/range
+  aligné avec la tendance), chacune taguée CONFIRME/SIMPLE selon
+  qu'elle tombe ou non dans une zone. Alertes (son, notification
+  Windows, popup), journal détaillé (type, figure, tendance,
+  confluence, niveau). Le pont vers l'EA `TradeCalibrator_Drawer.mq5`
+  ne dessine encore que W/M sur le graphique MT5 — voir
+  **"Détecteur de figures — état d'avancement"** ci-dessous.
 - **Persistance** : réglages restaurés au lancement via QSettings
   (symbole, volume, SL/TP, seuils, géométrie de fenêtre...). Par
   sécurité, les cases "Activer" des automatismes ne sont **jamais**
@@ -82,6 +87,58 @@ gauche — vérifie-le avant tout clic BUY/SELL.
 - **Journal** : `logs/trade_calibrator.log`, rotation à 1 Mo (5
   fichiers conservés), trace tous les ordres, fermetures, signaux et
   événements de connexion.
+
+## Détecteur de figures — état d'avancement
+
+Le détecteur de figures traduit la méthode de trading discrétionnaire
+de l'utilisateur (tendance → zones → confluence → figure conditionnée
+par la tendance → entrée sur retest) en fonctions pures, codées et
+testées une par une dans `core/pattern_detector.py`, puis composées
+par `scan_setups()` — **le seul point d'entrée que `pattern_watcher.py`
+appelle désormais**.
+
+| Fonction | Rôle | Branchée sur l'app ? |
+|---|---|---|
+| `scan_setups()` | Compose tout ce qui suit selon la tendance (voir plus bas) | ✅ Oui — `pattern_watcher.py` → `pattern_panel.py` → alertes + pont MQL5 (W/M seulement) |
+| `detect_trend()` | Tendance UP/DOWN/RANGE via structure de swings (HH/HL vs LH/LL) | ✅ Oui (via `scan_setups()`) |
+| `find_zones()` | Zones de support/résistance par clustering de pivots (WEAK/STRONG) | ✅ Oui (via `scan_setups()`) |
+| `evaluate_confluence()` | Rôle d'une zone (support/résistance/AT) selon tendance + prix courant | ❌ Non — `scan_setups()` fait sa propre vérification de confluence (zone au niveau clé de la figure), plus adaptée qu'`evaluate_confluence()` pour ce cas |
+| `find_ranges()` | Canal immédiat (plancher/plafond) entre les 2 zones les plus proches | ✅ Oui (via `scan_setups()`) |
+| `detect_patterns()` | W (double creux) / M (double sommet), neckline plate, breakout + retest | ✅ Oui (via `scan_setups()`) — seule figure encore dessinée sur MT5 (pont MQL5) |
+| `detect_head_and_shoulders()` | ETE (retournement baissier) / ETEi (retournement haussier), neckline inclinée | ✅ Oui (via `scan_setups()`) — pas encore dessinée sur MT5 |
+| `find_flags()` | Drapeaux (pole + consolidation + cassure de continuation) | ✅ Oui (via `scan_setups()`) — pas encore dessinée sur MT5 |
+
+**Comportement du détecteur branché** : seules les figures pertinentes
+vu la tendance courante remontent une alerte — M/ETE en tendance
+haussière (avertissement de retournement), W/ETEi en tendance
+baissière, drapeau/range aligné avec la tendance (confirmation de
+continuation). **Changement volontaire** : avant cette connexion,
+l'app alertait sur tout W/M détecté sans regarder la tendance ; un W
+en tendance haussière (hors contexte selon la méthode) n'est
+désormais plus signalé du tout. La confluence (niveau clé de la
+figure dans une zone S/R) est un **tag informatif** (CONFIRME/SIMPLE),
+jamais un filtre — un signal sans confluence remonte quand même.
+
+**Limite connue** : le pont MQL5 (`utils/mql5_bridge.py` +
+`utils/TradeCalibrator_Drawer.mq5`) ne sait dessiner qu'une neckline
+plate sur le graphique MT5 — il ne reçoit donc encore que les setups
+W/M. ETE (neckline inclinée), drapeaux et ranges (bandes) restent
+visibles uniquement dans le journal de l'app, pas sur le graphique.
+Étendre l'EA pour ces formes est un chantier à part (langage MQL5,
+autre boucle de test), volontairement pas fait dans cette session.
+
+Tout `core/pattern_detector.py` reste **pur et testé**
+(`TESTS/test_pattern_detector.py`, 55 tests) : chaque fonction prend
+une liste de `Candle` et retourne des signaux typés, sans aucun appel
+MT5 ni Qt — vérifiable en Python pur, sans lancer l'app ni ouvrir MT5.
+
+Pour se remettre dans le contexte des choix de conception (pourquoi
+telle tolérance, telle règle de neckline inclinée, pourquoi la
+confluence est un tag et pas un filtre, etc.), chaque fonction
+documente sa règle dans son propre docstring — mais le raisonnement
+complet (alternatives envisagées, exemples chiffrés vérifiés) est dans
+l'historique de la conversation qui a produit ce module, pas répété
+ici.
 
 ## Structure du projet
 
@@ -124,11 +181,15 @@ décident rien) ; `ui/main_window.py` fait la colle entre les deux.
 
 ## Limites connues
 
-Le **détecteur de figures W/M** (`core/pattern_detector.py`) est une
-détection **géométrique pure** : pivots, symétrie, breakout, retest —
-sans filtre de tendance, de volume ou de contexte de marché. Il est
-donc susceptible de produire des signaux fréquents et peu fiables sur
-un marché sans direction claire ("choppy"). Avant de faire confiance à
+Le **détecteur de figures W/M actuellement branché sur l'app**
+(`detect_patterns()`) est une détection **géométrique pure** : pivots,
+symétrie, breakout, retest — sans filtre de tendance, de volume ou de
+contexte de marché. Il est donc susceptible de produire des signaux
+fréquents et peu fiables sur un marché sans direction claire
+("choppy"). Un filtre de tendance/zones existe désormais
+(`detect_trend()`, `find_zones()`, `evaluate_confluence()`) mais n'est
+pas encore appliqué aux signaux W/M en production — voir "Détecteur de
+figures — état d'avancement" plus haut. Avant de faire confiance à
 ses signaux sur un compte réel, valide ses réglages sur ton historique
 avec le backtester (`TESTS/backtester.py`) :
 

@@ -39,6 +39,7 @@ except ImportError:
 from core.mt5_connector import MT5Connector
 from core.position_watcher import PositionWatcher
 from core.pattern_watcher import PatternWatcher
+from core.pattern_detector import SetupKind
 from core.risk_manager import (
     compute_volume, SessionLossGuard, max_positions_reached,
 )
@@ -124,7 +125,7 @@ class MainWindow(QMainWindow):
             self.connector, DEFAULT_PATTERN_SYMBOLS,
             timeframe="H1", scan_interval_s=PATTERN_SCAN_INTERVAL_S,
         )
-        self.pattern_watcher.pattern_found.connect(self._on_pattern_found)
+        self.pattern_watcher.setup_found.connect(self._on_setup_found)
         self.pattern_watcher.scan_error.connect(self._on_pattern_scan_error)
 
         # Compteur de fermetures automatiques réalisées depuis le lancement
@@ -575,22 +576,43 @@ class MainWindow(QMainWindow):
         if self.pattern_panel.is_enabled():
             self.pattern_watcher.set_symbols(symbols)
 
-    def _on_pattern_found(self, symbol: str, pattern_type: str,
-                           neckline: float, point_a: float, point_c: float):
+    def _on_setup_found(self, symbol: str, setup):
+        """
+        Reçoit un Setup complet (scan_setups()) plutôt que des floats
+        éclatés — cf. commentaire dans core/pattern_watcher.py sur le
+        choix de pyqtSignal(str, object).
+        """
+        kind_label = "Retournement" if setup.kind == SetupKind.REVERSAL_WARNING else "Continuation"
+        trend_label = setup.trend.value
+        confluence_label = setup.confluence.value
+
+        if setup.label == "RANGE":
+            level_str = f"{setup.signal.floor.level:.5f} / {setup.signal.ceiling.level:.5f}"
+        else:
+            level_str = f"{setup.key_price:.5f}"
+
         # ── Log dans le tableau ──────────────────────────────────
         now_str = datetime.now().strftime("%H:%M:%S")
-        figure_label = "W (support)" if pattern_type == "W" else "M (résistance)"
-        self.pattern_panel.add_log_row(now_str, symbol, figure_label, f"{neckline:.5f}")
+        self.pattern_panel.add_log_row(
+            now_str, symbol, kind_label, setup.label, trend_label, confluence_label, level_str
+        )
 
         self.status_bar.showMessage(
-            f"Figure {figure_label} détectée sur {symbol} — neckline {neckline:.5f}", 8000
+            f"{kind_label} {setup.label} sur {symbol} (tendance {trend_label}, "
+            f"{confluence_label.lower()}) — {level_str}", 8000
         )
         self.log.info(
-            "SIGNAL %s sur %s — neckline=%.5f (A=%.5f, C=%.5f)",
-            pattern_type, symbol, neckline, point_a, point_c,
+            "SETUP %s %s sur %s — tendance=%s confluence=%s niveau=%s",
+            kind_label, setup.label, symbol, trend_label, confluence_label, level_str,
         )
-        self._trigger_pattern_alert(symbol, pattern_type, neckline)
-        self._share_pattern_with_mql5(symbol, pattern_type, neckline)
+        self._trigger_setup_alert(symbol, setup, kind_label, level_str)
+
+        # Le pont MQL5 ne sait dessiner qu'une neckline plate pour
+        # l'instant : on ne partage que W/M, comme avant. Étendre l'EA
+        # pour ETE/drapeaux/range est un chantier à part (décidé avec
+        # l'utilisateur, cf. discussion de branchement).
+        if setup.label in ("W", "M"):
+            self._share_pattern_with_mql5(symbol, setup.label, setup.signal.neckline_price)
 
     def _share_pattern_with_mql5(self, symbol: str, pattern_type: str, neckline: float):
         """
@@ -608,16 +630,18 @@ class MainWindow(QMainWindow):
         self.status_bar.showMessage(f"Détecteur de figures — erreur : {message}", 6000)
         self.log.error("Détecteur : %s", message)
 
-    def _trigger_pattern_alert(self, symbol: str, pattern_type: str, neckline: float):
+    def _trigger_setup_alert(self, symbol: str, setup, kind_label: str, level_str: str):
         """
         Déclenche les 3 canaux d'alerte : son, popup dans l'app,
         notification Windows. Chaque canal est protégé individuellement
         pour qu'un échec (ex. winotify indisponible) n'empêche pas
         les autres canaux de fonctionner.
         """
-        figure_label = "W (double creux)" if pattern_type == "W" else "M (double sommet)"
-        title = f"Figure {pattern_type} détectée — {symbol}"
-        message = f"{figure_label} confirmée sur {symbol}\nRetest validé au niveau {neckline:.5f}"
+        title = f"{setup.label} détecté — {symbol}"
+        message = (
+            f"{kind_label} : {setup.label} sur {symbol}\n"
+            f"Tendance {setup.trend.value} — niveau {level_str}"
+        )
 
         # 1) Son — [P1-5] joué dans un thread daemon : winsound.Beep est
         # BLOQUANT (~600 ms pour les deux tonalités) et gelait l'UI.

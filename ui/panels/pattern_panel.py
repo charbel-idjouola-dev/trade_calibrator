@@ -32,7 +32,7 @@ class PatternPanel(QWidget):
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
 
-        group = QGroupBox("Détecteur figures chartistes (W / M) + alerte")
+        group = QGroupBox("Détecteur de setups (tendance + figures) + alerte")
         group_root = QVBoxLayout(group)
         top = QHBoxLayout()
 
@@ -74,8 +74,10 @@ class PatternPanel(QWidget):
         group_root.addLayout(top)
 
         # ── Journal des figures détectées ───────────────────────────
-        self.log_table = QTableWidget(0, 4)
-        self.log_table.setHorizontalHeaderLabels(["Heure", "Symbole", "Figure", "Neckline"])
+        self.log_table = QTableWidget(0, 7)
+        self.log_table.setHorizontalHeaderLabels(
+            ["Heure", "Symbole", "Type", "Figure", "Tendance", "Confluence", "Niveau"]
+        )
         self.log_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
         self.log_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.log_table.setMaximumHeight(140)
@@ -123,10 +125,12 @@ class PatternPanel(QWidget):
                 unknown.append(current)
         return unknown
 
-    def add_log_row(self, time_str: str, symbol: str, figure_label: str, neckline_str: str):
+    def add_log_row(self, time_str: str, symbol: str, kind_label: str, figure_label: str,
+                     trend_label: str, confluence_label: str, level_str: str):
         row = 0
         self.log_table.insertRow(row)
-        for col, value in enumerate([time_str, symbol, figure_label, neckline_str]):
+        values = [time_str, symbol, kind_label, figure_label, trend_label, confluence_label, level_str]
+        for col, value in enumerate(values):
             item = QTableWidgetItem(value)
             item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
             self.log_table.setItem(row, col, item)
