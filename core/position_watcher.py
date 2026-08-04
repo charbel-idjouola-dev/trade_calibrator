@@ -59,11 +59,14 @@ class PositionWatcher(QThread):
     le thread (évite le coût de recréation à chaque toggle).
     """
 
-    # ticket, symbole, profit au moment de la fermeture
+    # object, pas int : les tickets Deriv dépassent 2^32 et pyqtSignal(int)
+    # les tronquerait (int C++ 32 bits) — voir positions_panel.py.
+    #
+    # identifiant de position (stable), symbole, profit au moment de la fermeture
     # (profit >= 0 → seuil de gain ; profit < 0 → seuil de perte)
-    position_closed = pyqtSignal(int, str, float)
-    # ticket (0 si erreur générale de lecture), message
-    close_failed = pyqtSignal(int, str)
+    position_closed = pyqtSignal(object, str, float)
+    # identifiant de position (0 si erreur générale de lecture), message
+    close_failed = pyqtSignal(object, str)
     # nombre de positions actuellement surveillées (pour affichage UI)
     cycle_done = pyqtSignal(int)
 
@@ -134,11 +137,11 @@ class PositionWatcher(QThread):
                 ]
 
                 for pos in to_close:
-                    success, msg = self.connector.close_position(pos.ticket)
+                    success, msg = self.connector.close_position(pos.identifier)
                     if success:
-                        self.position_closed.emit(pos.ticket, pos.symbol, pos.profit)
+                        self.position_closed.emit(pos.identifier, pos.symbol, pos.profit)
                     else:
-                        self.close_failed.emit(pos.ticket, msg)
+                        self.close_failed.emit(pos.identifier, msg)
 
                 self.cycle_done.emit(len(positions))
 

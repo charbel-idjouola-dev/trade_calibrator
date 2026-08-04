@@ -7,6 +7,7 @@ venv/
 __pycache__/
 *.pyc
 *.pyo
+.pytest_cache/
 
 # Logs (générés à l'exécution)
 logs/*.log
@@ -19,3 +20,6 @@ logs/*.log.*
 # IDE
 .vscode/
 .idea/
+
+# Référence locale (ancienne version dumpée pour comparaison, hors repo)
+REF OLD VERSION/

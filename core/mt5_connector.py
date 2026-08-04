@@ -82,11 +82,24 @@ class AccountInfo:
     currency: str
     server: str
     leverage: int
+    # mt5.account_info().trade_mode : 0=démo (ACCOUNT_TRADE_MODE_DEMO),
+    # 1=concours (CONTEST), 2=réel (REAL). Valeur par défaut 0 pour ne
+    # rien casser si un appelant construit AccountInfo sans ce champ.
+    trade_mode: int = 0
+
+    @property
+    def trade_mode_label(self) -> str:
+        return {0: "DÉMO", 1: "CONCOURS", 2: "RÉEL"}.get(self.trade_mode, "?")
+
+    @property
+    def is_real(self) -> bool:
+        return self.trade_mode == 2
 
 
 @dataclass
 class PositionInfo:
     ticket: int
+    identifier: int
     symbol: str
     type: str
     volume: float
@@ -220,6 +233,7 @@ class MT5Connector:
                 currency=info.currency,
                 server=info.server,
                 leverage=info.leverage,
+                trade_mode=int(info.trade_mode),
             )
 
     def is_autotrading_enabled(self) -> bool:
@@ -239,6 +253,7 @@ class MT5Connector:
                 pos_type = "BUY" if p.type == mt5.POSITION_TYPE_BUY else "SELL"
                 result.append(PositionInfo(
                     ticket=p.ticket,
+                    identifier=p.identifier,
                     symbol=p.symbol,
                     type=pos_type,
                     volume=p.volume,
@@ -600,13 +615,27 @@ class MT5Connector:
     # Fermeture de positions
     # ------------------------------------------------------------------
 
-    def close_position(self, ticket: int) -> tuple[bool, str]:
-        with self._lock:
-            positions = mt5.positions_get(ticket=ticket)
-            if not positions:
-                return False, f"Position #{ticket} introuvable (déjà fermée ?)."
+    def _find_by_identifier(self, identifier: int):
+        """
+        Résout une position par son identifiant STABLE (POSITION_IDENTIFIER),
+        pas par son ticket (POSITION_TICKET) : MT5 documente que ce dernier
+        peut changer pendant la vie d'une position (ex. réouverture serveur
+        lors de la charge de swap), ce qui provoquait des échecs "introuvable"
+        sur des positions pourtant toujours ouvertes — le ticket capturé au
+        dernier rafraîchissement UI n'était alors déjà plus valide.
+        """
+        positions = mt5.positions_get()
+        if not positions:
+            return None
+        return next((p for p in positions if p.identifier == identifier), None)
 
-            pos  = positions[0]
+    def close_position(self, identifier: int) -> tuple[bool, str]:
+        with self._lock:
+            pos = self._find_by_identifier(identifier)
+            if pos is None:
+                return False, f"Position #{identifier} introuvable (déjà fermée ?)."
+
+            ticket = pos.ticket
             tick = mt5.symbol_info_tick(pos.symbol)
             if tick is None:
                 return False, f"Impossible de lire le tick pour {pos.symbol}."
@@ -639,7 +668,7 @@ class MT5Connector:
                 return False, f"Fermeture #{ticket} refusée (code {result.retcode}) : {result.comment}"
             return True, f"Position #{ticket} fermée."
 
-    def close_partial(self, ticket: int, volume: float) -> tuple[bool, str]:
+    def close_partial(self, identifier: int, volume: float) -> tuple[bool, str]:
         """
         Ferme partiellement une position existante.
 
@@ -652,13 +681,16 @@ class MT5Connector:
         inverse avec le volume partiel et la référence au ticket de la
         position d'origine. La position originale subsiste avec le
         volume restant (volume_total - volume_demandé).
+
+        Résolue par identifiant stable (cf. _find_by_identifier) : le
+        ticket peut avoir changé depuis le dernier rafraîchissement UI.
         """
         with self._lock:
-            positions = mt5.positions_get(ticket=ticket)
-            if not positions:
-                return False, f"Position #{ticket} introuvable (déjà fermée ?)."
+            pos = self._find_by_identifier(identifier)
+            if pos is None:
+                return False, f"Position #{identifier} introuvable (déjà fermée ?)."
 
-            pos = positions[0]
+            ticket = pos.ticket
 
             volume = round(float(volume), 2)
 
@@ -719,7 +751,7 @@ class MT5Connector:
 
         with ThreadPoolExecutor(max_workers=len(positions)) as executor:
             futures = {
-                executor.submit(self.close_position, pos.ticket): pos.ticket
+                executor.submit(self.close_position, pos.identifier): pos.identifier
                 for pos in positions
             }
             for future in as_completed(futures):
